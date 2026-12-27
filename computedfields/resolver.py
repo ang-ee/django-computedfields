@@ -8,7 +8,7 @@ from collections import defaultdict
 from contextlib import nullcontext
 
 from django.db import connections, router, transaction
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 
 from .settings import settings
 from .graph import ComputedModelsGraph, ComputedFieldsException, Graph, ModelGraph, IM2mMap
@@ -318,6 +318,8 @@ class Resolver:
                 m_fields, m_paths = model_updates[m]
                 m_fields.update(fields)
                 m_paths.update(paths)
+        # fixed model order, so concurrent transactions lock records in the same order
+        model_updates = dict(sorted(model_updates.items(), key=lambda item: item[0]._meta.label))
         self._updates_cache[model][update_fields] = model_updates
         return model_updates
 
@@ -512,6 +514,8 @@ class Resolver:
                 resolver_start.send(sender=self)
                 with transaction.atomic():
                     pks_updated: Dict[Type[Model], Set[Any]] = {}
+                    if old:
+                        self._lock_with_old(updates, old)
                     for queryset, fields in updates:
                         _pks = self.bulk_updater(queryset, fields, return_pks=True, querysize=querysize)
                         if _pks:
@@ -564,6 +568,25 @@ class Resolver:
                 return self._bulk_updater(
                     queryset, update_fields, return_pks, local_only, querysize, lock_using=using)
         return self._bulk_updater(queryset, update_fields, return_pks, local_only, querysize)
+
+    def _lock_with_old(self, updates: Iterable[List[Any]], old: Dict[Type[Model], List[Any]]) -> None:
+        """
+        Lock new and old relations in one go. They get updated one after another, thus would not be locked
+        in pk order otherwise, and could deadlock with other transactions.
+        """
+        if not settings.COMPUTEDFIELDS_LOCK_ROWS:
+            return
+        for queryset, fields in updates:
+            model = queryset.model
+            using = queryset._db or router.db_for_write(model)
+            if model not in old or not connections[using].features.has_select_for_update:
+                continue
+            pks, old_fields = old[model]
+            self._lock_rows(
+                model._base_manager.filter(Q(pk__in=subquery_pk(queryset, using)) | Q(pk__in=pks)),
+                self.get_local_mro(model, fields | old_fields),
+                using
+            )
 
     def _lock_rows(self, queryset: QuerySet, fields: Iterable[str], using: str) -> List[Any]:
         """

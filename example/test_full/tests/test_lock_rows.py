@@ -78,6 +78,24 @@ class TestLockRowsConcurrent(TransactionTestCase):
         self.assertEqual((parent.name, parent.children_count), ('x', 1))
         self.assertEqual(FixtureChild.objects.get().path, '/x#1/a')
 
+    def test_move_locks_in_pk_order(self):
+        # distinct pks to find them in the query
+        a = FixtureParent.objects.create(pk=1001, name='a')
+        b = FixtureParent.objects.create(pk=1002, name='b')
+        child = FixtureChild.objects.create(pk=2001, name='c', parent=a)
+        child.parent = b
+        with CaptureQueriesContext(connection) as queries:
+            child.save()
+        table = f'FROM {connection.ops.quote_name(FixtureParent._meta.db_table)}'
+        locks = [q['sql'] for q in queries if re.search('FOR (NO KEY )?UPDATE', q['sql']) and table in q['sql']]
+        # the first lock contains old and new parent
+        self.assertRegex(locks[0], rf'\b{a.pk}\b')
+        # the new one is either listed itself (mysql), or pulled by a subquery on the child
+        self.assertRegex(locks[0], rf'\b({b.pk}|{child.pk})\b')
+        a.refresh_from_db()
+        b.refresh_from_db()
+        self.assertEqual((a.children_count, b.children_count), (0, 1))
+
     def test_post_save_runs_unlocked(self):
         parent = FixtureParent.objects.create(name='p')
         states = []
