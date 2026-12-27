@@ -1057,6 +1057,40 @@ class Resolver:
             return update_fields
         return None
 
+    def get_fields_to_lock(self, instance: Model, update_fields: Optional[Iterable[str]] = None) -> List[str]:
+        """
+        Get the local computed fields in calculation order, that have to be recalculated
+        under a row lock while saving `instance`.
+
+        These are the fields depending on other records, and the local ones depending on them.
+        New records are not visible to other transactions yet, thus need no lock.
+        """
+        model = type(instance)
+        if (
+            not settings.COMPUTEDFIELDS_LOCK_ROWS
+            or instance._state.adding
+            or not instance.pk
+            or get_not_computed_context()
+        ):
+            return []
+        fields = [
+            name for name in self.get_local_mro(model, update_fields)
+            if any(path != 'self' for path, _ in self._computed_models[model][name]._computed['depends'])
+        ]
+        return self.get_local_mro(model, fields) if fields else []
+
+    def lock_and_recalc(self, instance: Model, fields: Sequence[str], using: str) -> None:
+        """
+        Lock the record of `instance` and recalculate `fields` on `instance`.
+        Must be called within a transaction.
+        """
+        if not connections[using].features.has_select_for_update:
+            return
+        model = type(instance)
+        self._lock_rows(model._base_manager.using(using).filter(pk=instance.pk), fields, using)
+        for fieldname in fields:
+            setattr(instance, fieldname, self._compute(instance, model, fieldname))
+
     def has_computedfields(self, model: Type[Model]) -> bool:
         """
         Indicate whether `model` has computed fields.

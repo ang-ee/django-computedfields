@@ -550,12 +550,12 @@ Things to keep in mind:
   order. Keep transactions short, process records in a fixed order and be prepared to retry.
 - On MySQL and MariaDB inserting a child already locks the parent for its foreign key check. Transactions adding
   children to the same parent at the same time are therefore likely to deadlock, with or without this setting.
-- The lock does not cover ``save()`` on the record itself. Its computed fields are calculated before the
-  record gets written, thus a full ``save()`` of a parent can overwrite a counter with an outdated value,
-  if a child was added in between. To avoid that, save with `update_fields` or lock the record with
-  ``select_for_update()`` in the same transaction, before calling ``save()``.
-- A new record copying values from a related record can miss a concurrent change of the latter.
-  Pull the related record with ``select_for_update()`` in the same transaction, before creating the new one.
+- ``save()`` on an existing record locks it as well, if it writes computed fields depending on other records.
+  These fields get calculated a second time under the lock. Saving with `update_fields` avoids that, if the
+  listed fields are no dependency of such a computed field.
+- A record copying values from a related record can miss a concurrent change of the latter. This applies to
+  new records, and to saving a record, that already has the related record loaded. Pull the related record with
+  ``select_for_update()`` in the same transaction, before creating or saving the other one.
 
 
 f-expressions
@@ -801,6 +801,7 @@ Changelog
 
 - unreleased
     - Lock records during resolver updates to avoid lost updates, new setting `COMPUTEDFIELDS_LOCK_ROWS`
+    - Lock and recalculate in ``save()``, if computed fields depend on other records
     - Resolver writes do not use custom querysets anymore
     - Fix missing updates of old relations hidden by a custom default manager
     - Fix stale values for foreign keys given as `fk_id` in `update_fields`

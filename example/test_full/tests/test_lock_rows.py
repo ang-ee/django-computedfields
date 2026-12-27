@@ -2,12 +2,13 @@ import re
 from threading import Event, Thread
 
 from django.db import connection, transaction
+from django.db.models.signals import post_save
 from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
 from django.test.utils import CaptureQueriesContext
 
 from computedfields.models import update_dependent
 from computedfields.resolver import active_resolver
-from ..models import FixtureChild, FixtureParent, UAppartment, UPerson
+from ..models import FixtureChild, FixtureParent, ResyncModelA, UAppartment, UPerson
 
 
 def run_overlapping(first, second):
@@ -63,6 +64,34 @@ class TestLockRowsConcurrent(TransactionTestCase):
             ['/p#2/a', '/p#2/b']
         )
 
+    def test_save_keeps_concurrent_update(self):
+        parent = FixtureParent.objects.create(name='p')
+
+        def rename():
+            instance = FixtureParent.objects.get(pk=parent.pk)
+            instance.name = 'x'
+            instance.save()
+            self.assertEqual(instance.children_count, 1)
+
+        run_overlapping(lambda: FixtureChild.objects.create(name='a', parent=parent), rename)
+        parent.refresh_from_db()
+        self.assertEqual((parent.name, parent.children_count), ('x', 1))
+        self.assertEqual(FixtureChild.objects.get().path, '/x#1/a')
+
+    def test_post_save_runs_unlocked(self):
+        parent = FixtureParent.objects.create(name='p')
+        states = []
+
+        def handler(**kwargs):
+            states.append(connection.in_atomic_block)
+
+        post_save.connect(handler, sender=FixtureParent)
+        try:
+            parent.save()
+        finally:
+            post_save.disconnect(handler, sender=FixtureParent)
+        self.assertEqual(states, [False])
+
     def test_select_related_is_fresh(self):
         field = UPerson._meta.get_field('address')
         old = field._computed['select_related']
@@ -101,6 +130,24 @@ class TestLockRows(TestCase):
     @override_settings(COMPUTEDFIELDS_LOCK_ROWS=False)
     def test_disabled(self):
         self.assertEqual(self.locking_queries(), [])
+
+    def test_save_locks_only_if_needed(self):
+        def locks(instance, **kwargs):
+            with CaptureQueriesContext(connection) as queries:
+                instance.save(**kwargs)
+            table = f'FROM {connection.ops.quote_name(instance._meta.db_table)}'
+            return len([q for q in queries if re.search('FOR (NO KEY )?UPDATE', q['sql']) and table in q['sql']])
+
+        expected = 1 if connection.features.has_select_for_update else 0
+        parent = FixtureParent(name='p')
+        self.assertEqual(locks(parent), 0)
+        self.assertEqual(locks(parent), expected)
+        self.assertEqual(locks(parent, update_fields=['name']), 0)
+        self.assertEqual(locks(parent, skip_computedfields=True), 0)
+        with override_settings(COMPUTEDFIELDS_LOCK_ROWS=False):
+            self.assertEqual(locks(parent), 0)
+        # no dependencies to other records
+        self.assertEqual(locks(ResyncModelA.objects.create()), 0)
 
     def test_sliced_and_union(self):
         pks = [FixtureParent.objects.create(name=str(i)).pk for i in range(4)]

@@ -1,5 +1,5 @@
 from typing import Iterable, Optional
-from django.db import models
+from django.db import models, transaction
 from django.contrib.contenttypes.models import ContentType, ContentTypeManager
 from django.utils.translation import gettext_lazy as _
 from .resolver import active_resolver, _ComputedFieldsModelBase, NotComputed
@@ -51,12 +51,32 @@ class ComputedFieldsModel(_ComputedFieldsModelBase, models.Model):
         """
         if not skip_computedfields:
             update_fields = update_computedfields(self, update_fields)
-        return super(ComputedFieldsModel, self).save(
-            force_insert=force_insert,
-            force_update=force_update,
-            using=using,
-            update_fields=update_fields
-        )
+            self._computedfields_recalc = active_resolver.get_fields_to_lock(self, update_fields)
+        try:
+            return super(ComputedFieldsModel, self).save(
+                force_insert=force_insert,
+                force_update=force_update,
+                using=using,
+                update_fields=update_fields
+            )
+        finally:
+            self.__dict__.pop('_computedfields_recalc', None)
+
+    def _save_table(self, raw=False, cls=None, force_insert=False, force_update=False, using=None, update_fields=None):
+        """
+        Overloaded to lock the record and to recalculate computed fields, that depend on other records,
+        right before writing. Otherwise the save call might overwrite the result of a concurrent update.
+
+        This is not done in `save` to release the lock before `post_save`, unless there is an outer transaction.
+        """
+        # for multi table inheritance this gets called once per table, the first call handles all fields
+        fields = self.__dict__.pop('_computedfields_recalc', None)
+        args = (raw, cls, force_insert, force_update, using, update_fields)
+        if not fields or raw or force_insert:
+            return super()._save_table(*args)
+        with transaction.atomic(using=using, savepoint=False):
+            active_resolver.lock_and_recalc(self, fields, using)
+            return super()._save_table(*args)
 
 
 # some convenient access mappings
