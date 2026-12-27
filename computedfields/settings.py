@@ -19,7 +19,11 @@ DEFAULTS = {
     'COMPUTEDFIELDS_FASTUPDATE': False,
 
     # batchsize of select queries done by resolver
-    'COMPUTEDFIELDS_QUERYSIZE': 10000
+    'COMPUTEDFIELDS_QUERYSIZE': 10000,
+
+    # whether to lock records before calculating their computed fields
+    # (no effect on databases without SELECT FOR UPDATE, e.g. sqlite)
+    'COMPUTEDFIELDS_LOCK_ROWS': True
 }
 
 

@@ -78,6 +78,14 @@ def slice_iterator(qs: 'QuerySet[Model]', size: int) ->  Generator[Model, None, 
             pos += size
 
 
+def pk_iterator(qs: 'QuerySet[Model]', pks: Sequence[Any], size: int) -> Generator[Model, None, None]:
+    """
+    Generator for the records of `qs` listed in `pks`, pulled in slices of `size`.
+    """
+    for pos in range(0, len(pks), size):
+        yield from qs.filter(pk__in=pks[pos:pos+size])
+
+
 def proxy_to_base_model(proxymodel: Type[Model]) -> Union[Type[Model], None]:
     """Get real base model from proxy model."""
     for m in proxymodel.__mro__:

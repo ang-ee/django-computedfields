@@ -5,13 +5,14 @@ from .thread_locals import get_not_computed_context, set_not_computed_context
 import operator
 from functools import reduce
 from collections import defaultdict
+from contextlib import nullcontext
 
-from django.db import transaction
+from django.db import connections, router, transaction
 from django.db.models import QuerySet
 
 from .settings import settings
 from .graph import ComputedModelsGraph, ComputedFieldsException, Graph, ModelGraph, IM2mMap
-from .helpers import proxy_to_base_model, slice_iterator, subquery_pk, are_same
+from .helpers import proxy_to_base_model, slice_iterator, pk_iterator, subquery_pk, are_same
 from . import __version__
 from .signals import resolver_start, resolver_exit, resolver_update
 
@@ -341,7 +342,6 @@ class Resolver:
         # thus we extract pks explicitly instead
         real_inst: Union[Model, QuerySet, Set[Any]] = instance
         if isinstance(instance, QuerySet):
-            from django.db import connections
             if not instance.query.can_filter() and connections[instance.db].vendor == 'mysql':
                 real_inst = set(instance.values_list('pk', flat=True).iterator())
 
@@ -498,11 +498,12 @@ class Resolver:
         # Note: update_local is always off for updates triggered from the resolver
         # but True by default to avoid accidentally skipping updates called by user
         if update_local and self.has_computedfields(_model):
-            # We skip a transaction here in the same sense,
+            # Without row locks we skip a transaction here in the same sense,
             # as local cf updates are not guarded either.
             queryset = instance if isinstance(instance, QuerySet) \
                 else _model._base_manager.filter(pk__in=[instance.pk])
-            self.bulk_updater(queryset, _update_fields, local_only=True, querysize=querysize)
+            with transaction.atomic() if settings.COMPUTEDFIELDS_LOCK_ROWS else nullcontext():
+                self.bulk_updater(queryset, _update_fields, local_only=True, querysize=querysize)
 
         updates = self._querysets_for_update(_model, instance, _update_fields).values()
         if updates:
@@ -550,26 +551,73 @@ class Resolver:
         This can be suppressed by setting `local_only=True`.
 
         If `return_pks` is set, the method returns a set of altered pks of `queryset`.
-        """
-        model: Type[Model] = queryset.model
 
-        # distinct issue workaround
-        # the workaround is needed for already sliced/distinct querysets coming from outside
-        # TODO: distinct is a major query perf smell, and is in fact only needed on back relations
-        #       may need some rework in _querysets_for_update
-        #       ideally we find a way to avoid it for forward relations
-        #       also see #101
-        if queryset.query.can_filter() and not queryset.query.distinct_fields:
-            if queryset.query.combinator != "union":
-                queryset = queryset.distinct()
-        else:
-            queryset = model._base_manager.filter(pk__in=subquery_pk(queryset, queryset.db))
+        With ``COMPUTEDFIELDS_LOCK_ROWS`` the records of `queryset` are locked in pk order,
+        before any value is calculated. The locks are held until the end of the outermost
+        transaction. Without it, concurrent transactions may overwrite each other's results.
+        """
+        using = queryset._db or router.db_for_write(queryset.model)
+        if settings.COMPUTEDFIELDS_LOCK_ROWS and connections[using].features.has_select_for_update:
+            # a savepoint is not needed here, callers within a transaction already have one
+            with transaction.atomic(using=using, savepoint=False):
+                return self._bulk_updater(
+                    queryset, update_fields, return_pks, local_only, querysize, lock_using=using)
+        return self._bulk_updater(queryset, update_fields, return_pks, local_only, querysize)
+
+    def _lock_rows(self, queryset: QuerySet, fields: Iterable[str], using: str) -> List[Any]:
+        """
+        Lock the records of `queryset` in pk order and return their pks.
+
+        This is a query on its own, as values pulled by the locking query itself might be outdated:
+        if it had to wait for another transaction, joined records (`select_related`) are still
+        those from before the wait. Queries issued afterwards see the changes of that transaction.
+        """
+        model = queryset.model
+        no_key = connections[using].features.has_select_for_no_key_update
+        # naming the computed fields joins the parent tables holding them (multi table inheritance),
+        # thus locks the records there as well
+        rows = (
+            model._base_manager.using(using)
+            .filter(pk__in=subquery_pk(queryset, using))
+            .order_by('pk')
+            .select_for_update(no_key=no_key)
+            .values_list('pk', *sorted(fields))
+        )
+        return [row[0] for row in rows]
+
+    def _bulk_updater(
+        self,
+        queryset: QuerySet,
+        update_fields: Optional[Set[str]],
+        return_pks: bool,
+        local_only: bool,
+        querysize: Optional[int],
+        lock_using: Optional[str] = None
+    ) -> Optional[Set[Any]]:
+        model: Type[Model] = queryset.model
 
         # correct update_fields by local mro
         mro: List[str] = self.get_local_mro(model, update_fields)
         fields = set(mro)
         if update_fields:
             update_fields.update(fields)
+
+        locked: Optional[List[Any]] = None
+        if lock_using and fields:
+            locked = self._lock_rows(queryset, fields, lock_using)
+            queryset = model._base_manager.using(lock_using)
+        else:
+            # distinct issue workaround
+            # the workaround is needed for already sliced/distinct querysets coming from outside
+            # TODO: distinct is a major query perf smell, and is in fact only needed on back relations
+            #       may need some rework in _querysets_for_update
+            #       ideally we find a way to avoid it for forward relations
+            #       also see #101
+            if queryset.query.can_filter() and not queryset.query.distinct_fields:
+                if queryset.query.combinator != "union":
+                    queryset = queryset.distinct()
+            else:
+                queryset = model._base_manager.filter(pk__in=subquery_pk(queryset, queryset.db))
 
         # fix #167: skip prefetch/select if union was used
         # fix #193: if select or prefetch is set, extract pks on UNIONed queryset
@@ -586,7 +634,9 @@ class Resolver:
         if fields:
             q_size = self.get_querysize(model, fields, querysize)
             change: List[Model] = []
-            for elem in slice_iterator(queryset, q_size):
+            elems = slice_iterator(queryset, q_size) if locked is None \
+                else pk_iterator(queryset, locked, q_size)
+            for elem in elems:
                 # note on the loop: while it is technically not needed to batch things here,
                 # we still prebatch to not cause memory issues for very big querysets
                 has_changed = False

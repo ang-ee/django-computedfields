@@ -60,6 +60,12 @@ The module respects optional settings in `settings.py`:
     Note that `fast_update` relies on recent database versions (see `package description
     <https://github.com/netzkolchose/django-fast-update>`_).
 
+- ``COMPUTEDFIELDS_LOCK_ROWS``
+    Whether the resolver locks records with `SELECT FOR UPDATE`, before it calculates their computed
+    fields (default is ``True``). Without the lock concurrent transactions can overwrite each other's
+    results, e.g. a counter on a parent misses children, that were added at the same time.
+    Has no effect on databases without `SELECT FOR UPDATE` like SQLite. Also see :ref:`concurrency`.
+
 - ``COMPUTEDFIELDS_QUERYSIZE``
     Limits the query size used by the resolver to slices of the given value (global default is 10k).
     This setting is mainly to avoid excessive memory usage from big querysets, where a direct
@@ -522,6 +528,29 @@ be prepared to update the dependencies yourself by calling *(pre)update_dependen
 in conjunction with mass actions.
 
 
+.. _concurrency:
+
+Concurrent Transactions
+^^^^^^^^^^^^^^^^^^^^^^^
+
+With ``COMPUTEDFIELDS_LOCK_ROWS`` the resolver locks dependent records in pk order and calculates their
+computed fields afterwards. The locks are held until the end of the outermost transaction.
+This relies on the isolation level `READ COMMITTED` (Django's default for PostgreSQL and MySQL).
+
+Things to keep in mind:
+
+- Transactions changing several records can still deadlock, if they reach the dependent records in different
+  order. Keep transactions short, process records in a fixed order and be prepared to retry.
+- On MySQL and MariaDB inserting a child already locks the parent for its foreign key check. Transactions adding
+  children to the same parent at the same time are therefore likely to deadlock, with or without this setting.
+- The lock does not cover ``save()`` on the record itself. Its computed fields are calculated before the
+  record gets written, thus a full ``save()`` of a parent can overwrite a counter with an outdated value,
+  if a child was added in between. To avoid that, save with `update_fields` or lock the record with
+  ``select_for_update()`` in the same transaction, before calling ``save()``.
+- A new record copying values from a related record can miss a concurrent change of the latter.
+  Pull the related record with ``select_for_update()`` in the same transaction, before creating the new one.
+
+
 f-expressions
 ^^^^^^^^^^^^^
 
@@ -763,6 +792,8 @@ a similar feature in Django's ORM.
 Changelog
 ---------
 
+- unreleased
+    - Lock records during resolver updates to avoid lost updates, new setting `COMPUTEDFIELDS_LOCK_ROWS`
 - 0.3.6
     - Django 6.0 support
     - Django 4.2 support dropped
