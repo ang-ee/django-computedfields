@@ -675,7 +675,9 @@ class Resolver:
         # we can skip batch_size here, as it already was batched in bulk_updater
         if self.use_fastupdate:
             return fast_update(queryset, change, fields, None)
-        return queryset.model._base_manager.bulk_update(change, fields)
+        # always use a plain queryset, as a custom one might treat updates in its own way,
+        # e.g. call `update_dependent` or refuse to write computed fields
+        return QuerySet(model=queryset.model, using=queryset._db).bulk_update(change, fields)
 
     def _compute(self, instance: Model, model: Type[Model], fieldname: str) -> Any:
         """

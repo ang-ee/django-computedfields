@@ -514,6 +514,13 @@ we could listen to. You have 2 options to work around this issue:
         update_dependent(Entry.objects.filter(pk__in=pks), update_fields=['blog'], old=old)
 
 
+Alternatively let the model use a queryset, that calls ``update_dependent`` in its ``update`` method, and declare
+its manager as `base_manager_name` in the model's `Meta`. The related manager runs its mass actions on that one.
+The resolver itself never writes computed fields with a custom queryset. Note that a base manager should not
+filter any records (see `official Django docs
+<https://docs.djangoproject.com/en/5.2/topics/db/managers/#base-managers>`_).
+
+
 M2M Through Model
 ^^^^^^^^^^^^^^^^^
 
@@ -794,6 +801,7 @@ Changelog
 
 - unreleased
     - Lock records during resolver updates to avoid lost updates, new setting `COMPUTEDFIELDS_LOCK_ROWS`
+    - Resolver writes do not use custom querysets anymore
     - Fix missing updates of old relations hidden by a custom default manager
     - Fix stale values for foreign keys given as `fk_id` in `update_fields`
 - 0.3.6

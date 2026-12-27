@@ -1,6 +1,9 @@
 from django.db import models
 import sys
-from computedfields.models import ComputedFieldsModel, computed, precomputed, ComputedField
+from django.core.exceptions import FieldError
+from computedfields.models import (
+    ComputedFieldsModel, computed, precomputed, ComputedField, preupdate_dependent, update_dependent)
+from computedfields.resolver import active_resolver
 
 
 def model_factory(name, keys):
@@ -1416,3 +1419,42 @@ class ManagedParent(ComputedFieldsModel):
 
 class ManagedChild(models.Model):
     parent = models.ForeignKey(ManagedParent, related_name='children', on_delete=models.CASCADE)
+
+
+# custom queryset as base manager (test_custom_managers.py)
+class SyncedQuerySet(models.QuerySet):
+    """Updates dependent computed fields on its own and refuses to write computed fields."""
+    def update(self, **values):
+        if set(values) & set(active_resolver.get_computedfields(self.model)):
+            raise FieldError('computed fields cannot be updated')
+        rows = self.model._base_manager.filter(pk__in=list(self.values_list('pk', flat=True)))
+        old = preupdate_dependent(rows, update_fields=values)
+        count = super().update(**values)
+        update_dependent(rows, update_fields=values, old=old)
+        return count
+
+
+class SyncedModel(ComputedFieldsModel):
+    objects = SyncedQuerySet.as_manager()
+
+    class Meta:
+        abstract = True
+        base_manager_name = 'objects'
+
+
+class SyncedParent(SyncedModel):
+    name = models.CharField(max_length=32, default='')
+
+    @computed(models.IntegerField(default=0), depends=[('children', ['parent'])])
+    def children_count(self):
+        if not self.pk:
+            return 0
+        return self.children.count()
+
+
+class SyncedChild(SyncedModel):
+    parent = models.ForeignKey(SyncedParent, null=True, related_name='children', on_delete=models.SET_NULL)
+
+    @computed(models.CharField(max_length=32, default=''), depends=[('parent', ['name'])])
+    def parent_name(self):
+        return self.parent.name if self.parent else ''
