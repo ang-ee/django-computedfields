@@ -1396,3 +1396,23 @@ class ResyncModelD(ComputedFieldsModel):
             return 0.0
         return sum(obj.field_1 for obj in self.m2m_field.all())
 
+
+# old relations hidden by the default manager (test_custom_managers.py)
+class VisibleManager(models.Manager):
+    def get_queryset(self):
+        return super().get_queryset().filter(hidden=False)
+
+
+class ManagedParent(ComputedFieldsModel):
+    hidden = models.BooleanField(default=False)
+    objects = VisibleManager()
+
+    @computed(models.IntegerField(default=0), depends=[('children', ['parent'])])
+    def children_count(self):
+        if not self.pk:
+            return 0
+        return self.children.count()
+
+
+class ManagedChild(models.Model):
+    parent = models.ForeignKey(ManagedParent, related_name='children', on_delete=models.CASCADE)

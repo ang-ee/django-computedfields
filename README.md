@@ -105,6 +105,7 @@ The documentation can be found [here](https://django-computedfields.readthedocs.
 #### Changelog
 - unreleased
     - Lock records during resolver updates to avoid lost updates, new setting `COMPUTEDFIELDS_LOCK_ROWS`
+    - Fix missing updates of old relations hidden by a custom default manager
     - Fix stale values for foreign keys given as `fk_id` in `update_fields`
 - 0.3.6
     - Django 6.0 support

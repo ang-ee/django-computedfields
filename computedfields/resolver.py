@@ -519,7 +519,7 @@ class Resolver:
                     if old:
                         for model2, data in old.items():
                             pks, fields = data
-                            queryset = model2.objects.filter(pk__in=pks-pks_updated.get(model2, set()))
+                            queryset = model2._base_manager.filter(pk__in=pks-pks_updated.get(model2, set()))
                             self.bulk_updater(queryset, fields, querysize=querysize)
             else:
                 for queryset, fields in updates:
