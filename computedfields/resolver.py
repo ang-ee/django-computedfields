@@ -517,9 +517,16 @@ class Resolver:
                     if old:
                         self._lock_with_old(updates, old)
                     for queryset, fields in updates:
-                        _pks = self.bulk_updater(queryset, fields, return_pks=True, querysize=querysize)
+                        model2 = queryset.model
+                        visited: Set[Any] = set()
+                        _pks = self.bulk_updater(
+                            queryset, fields, return_pks=True, querysize=querysize, _visited=visited)
+                        if old and model2 in old and set(self.get_local_mro(model2, old[model2][1])) \
+                                <= set(self.get_local_mro(model2, fields)):
+                            # nothing left to do for old relations, that are also new ones
+                            _pks = visited
                         if _pks:
-                            pks_updated[queryset.model] = _pks
+                            pks_updated[model2] = _pks
                     if old:
                         for model2, data in old.items():
                             pks, fields = data
@@ -537,7 +544,8 @@ class Resolver:
         update_fields: Optional[Set[str]] = None,
         return_pks: bool = False,
         local_only: bool = False,
-        querysize: Optional[int] = None
+        querysize: Optional[int] = None,
+        _visited: Optional[Set[Any]] = None
     ) -> Optional[Set[Any]]:
         """
         Update local computed fields and descent in the dependency tree by calling
@@ -566,8 +574,8 @@ class Resolver:
             # a savepoint is not needed here, callers within a transaction already have one
             with transaction.atomic(using=using, savepoint=False):
                 return self._bulk_updater(
-                    queryset, update_fields, return_pks, local_only, querysize, lock_using=using)
-        return self._bulk_updater(queryset, update_fields, return_pks, local_only, querysize)
+                    queryset, update_fields, return_pks, local_only, querysize, _visited, lock_using=using)
+        return self._bulk_updater(queryset, update_fields, return_pks, local_only, querysize, _visited)
 
     def _lock_with_old(self, updates: Iterable[List[Any]], old: Dict[Type[Model], List[Any]]) -> None:
         """
@@ -616,6 +624,7 @@ class Resolver:
         return_pks: bool,
         local_only: bool,
         querysize: Optional[int],
+        visited: Optional[Set[Any]] = None,
         lock_using: Optional[str] = None
     ) -> Optional[Set[Any]]:
         model: Type[Model] = queryset.model
@@ -663,6 +672,8 @@ class Resolver:
             for elem in elems:
                 # note on the loop: while it is technically not needed to batch things here,
                 # we still prebatch to not cause memory issues for very big querysets
+                if visited is not None:
+                    visited.add(elem.pk)
                 has_changed = False
                 for comp_field in mro:
                     new_value = self._compute(elem, model, comp_field)

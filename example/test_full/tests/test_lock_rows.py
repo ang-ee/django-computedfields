@@ -167,6 +167,15 @@ class TestLockRows(TestCase):
         # no dependencies to other records
         self.assertEqual(locks(ResyncModelA.objects.create()), 0)
 
+    def test_same_relation_is_calculated_once(self):
+        parent = FixtureParent.objects.create(name='p')
+        child = FixtureChild.objects.create(name='c', parent=parent)
+        with CaptureQueriesContext(connection) as queries:
+            child.save()
+        table = connection.ops.quote_name(FixtureChild._meta.db_table)
+        counts = [q for q in queries if q['sql'].startswith('SELECT COUNT(*)') and f'FROM {table}' in q['sql']]
+        self.assertEqual(len(counts), 1)
+
     def test_sliced_and_union(self):
         pks = [FixtureParent.objects.create(name=str(i)).pk for i in range(4)]
         FixtureParent.objects.update(children_count=99)
