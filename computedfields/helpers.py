@@ -1,6 +1,7 @@
+from functools import lru_cache
 from itertools import tee, zip_longest
 from django.db.models import Model, QuerySet
-from typing import Any, Iterator, List, Sequence, Type, TypeVar, Tuple, Union, Generator, Iterable
+from typing import Any, Dict, FrozenSet, Iterator, List, Sequence, Type, TypeVar, Tuple, Union, Generator, Iterable
 
 T = TypeVar('T', covariant=True)
 
@@ -84,6 +85,20 @@ def pk_iterator(qs: 'QuerySet[Model]', pks: Sequence[Any], size: int) -> Generat
     """
     for pos in range(0, len(pks), size):
         yield from qs.filter(pk__in=pks[pos:pos+size])
+
+
+@lru_cache(maxsize=None)
+def _attnames(model: Type[Model]) -> Dict[str, str]:
+    return {f.attname: f.name for f in model._meta.concrete_fields if f.attname != f.name}
+
+
+def normalize_fields(model: Type[Model], fields: Iterable[str]) -> FrozenSet[str]:
+    """
+    Translate column attribute names of foreign keys into field names (``fk_id`` --> ``fk``).
+    Django allows both in ``update_fields``.
+    """
+    names = _attnames(model)
+    return frozenset(names.get(field, field) for field in fields)
 
 
 def proxy_to_base_model(proxymodel: Type[Model]) -> Union[Type[Model], None]:

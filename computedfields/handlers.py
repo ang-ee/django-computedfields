@@ -12,6 +12,7 @@ in ``apps.ready``.
 from .thread_locals import get_DELETES, get_M2M_REMOVE, get_M2M_CLEAR, get_UPDATE_OLD
 from django.db import transaction
 from .resolver import active_resolver
+from .helpers import normalize_fields
 from .settings import settings
 from .signals import resolver_start, resolver_exit
 
@@ -43,7 +44,7 @@ def get_old_handler(sender: Type[Model], instance: Model, **kwargs) -> None:
         return
     candidates = set(contributing_fks)
     if kwargs.get('update_fields'):
-        candidates &= set(cast(Iterable[str], kwargs.get('update_fields')))
+        candidates &= normalize_fields(sender, cast(Iterable[str], kwargs.get('update_fields')))
     # exit early if no contributing fk field will be updated
     if not candidates:
         return

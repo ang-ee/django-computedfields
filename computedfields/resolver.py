@@ -12,7 +12,8 @@ from django.db.models import QuerySet
 
 from .settings import settings
 from .graph import ComputedModelsGraph, ComputedFieldsException, Graph, ModelGraph, IM2mMap
-from .helpers import proxy_to_base_model, slice_iterator, pk_iterator, subquery_pk, are_same
+from .helpers import proxy_to_base_model, slice_iterator, pk_iterator, subquery_pk, are_same, \
+    normalize_fields
 from . import __version__
 from .signals import resolver_start, resolver_exit, resolver_update
 
@@ -274,7 +275,7 @@ class Resolver:
             return []
         if update_fields is None:
             return entry['base']
-        update_fields = frozenset(update_fields)
+        update_fields = normalize_fields(model, update_fields)
         base = entry['base']
         fields = entry['fields']
         mro = 0
@@ -296,7 +297,7 @@ class Resolver:
         if not modeldata:
             return {}
         if not update_fields is None:
-            update_fields = frozenset(update_fields)
+            update_fields = normalize_fields(model, update_fields)
         try:
             return self._updates_cache[model][update_fields]
         except KeyError:

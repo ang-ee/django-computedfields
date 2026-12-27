@@ -794,6 +794,7 @@ Changelog
 
 - unreleased
     - Lock records during resolver updates to avoid lost updates, new setting `COMPUTEDFIELDS_LOCK_ROWS`
+    - Fix stale values for foreign keys given as `fk_id` in `update_fields`
 - 0.3.6
     - Django 6.0 support
     - Django 4.2 support dropped
