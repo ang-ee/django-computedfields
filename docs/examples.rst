@@ -755,6 +755,34 @@ This is also the reason, why it is not enabled by default.
     of 100. This can be further tweaked project-wide in `settings.py` with ``COMPUTEDFIELDS_BATCHSIZE``.
 
 
+.. _batch:
+
+Using `batch`
+^^^^^^^^^^^^^
+
+A function working on a reverse relation normally creates one query per record. With `batch=True` it gets
+a list of instances instead, and returns a mapping of pks to values:
+
+.. code-block:: python
+
+    class Bar(ComputedFieldsModel):
+        @computed(IntegerField(default=0), depends=[('foos', ['fieldX'])], batch=True)
+        def total(bars):
+            return dict(
+                Foo.objects.filter(b__in=bars).values_list('b').annotate(Sum('fieldX')))
+
+An update of 1000 `Bar` records runs this query once. For aggregates this is also cheaper than `prefetch_related`,
+which has to load all related records. The same function is used for single instances, e.g. in ``save()``.
+
+Things to keep in mind:
+
+- The function gets called with up to `querysize` instances.
+- Instances missing in the mapping get the `default` of the field, here `Bar` records without any `Foo`.
+- New records always get the `default`, as nothing can point to them yet. Therefore do not use `batch` for values
+  that depend on fields of the record itself or on forward relations. Put these into a normal computed field,
+  which depends on the batch field.
+
+
 Using `prefetch_related`
 ^^^^^^^^^^^^^^^^^^^^^^^^
 

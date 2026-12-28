@@ -104,6 +104,7 @@ The documentation can be found [here](https://django-computedfields.readthedocs.
 
 #### Changelog
 - unreleased
+    - New argument `batch` for `@computed` to calculate many records with one query
     - Lock records during resolver updates to avoid lost updates, new setting `COMPUTEDFIELDS_LOCK_ROWS`
     - Lock and recalculate in ``save()``, if computed fields depend on other records
     - Resolver writes do not use custom querysets anymore

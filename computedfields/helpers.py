@@ -1,5 +1,5 @@
 from functools import lru_cache
-from itertools import tee, zip_longest
+from itertools import islice, tee, zip_longest
 from django.db.models import Model, QuerySet
 from typing import Any, Dict, FrozenSet, Iterator, List, Sequence, Type, TypeVar, Tuple, Union, Generator, Iterable
 
@@ -99,6 +99,15 @@ def normalize_fields(model: Type[Model], fields: Iterable[str]) -> FrozenSet[str
     """
     names = _attnames(model)
     return frozenset(names.get(field, field) for field in fields)
+
+
+def chunked(iterable: Iterable[T], size: int) -> Generator[List[T], None, None]:
+    """
+    Split `iterable` into lists of `size`.
+    """
+    iterator = iter(iterable)
+    while chunk := list(islice(iterator, size)):
+        yield chunk
 
 
 def proxy_to_base_model(proxymodel: Type[Model]) -> Union[Type[Model], None]:

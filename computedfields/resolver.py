@@ -13,7 +13,7 @@ from django.db.models import Q, QuerySet
 from .settings import settings
 from .graph import ComputedModelsGraph, ComputedFieldsException, Graph, ModelGraph, IM2mMap
 from .helpers import proxy_to_base_model, slice_iterator, pk_iterator, subquery_pk, are_same, \
-    normalize_fields
+    normalize_fields, chunked
 from . import __version__
 from .signals import resolver_start, resolver_exit, resolver_update
 
@@ -669,23 +669,26 @@ class Resolver:
             change: List[Model] = []
             elems = slice_iterator(queryset, q_size) if locked is None \
                 else pk_iterator(queryset, locked, q_size)
-            for elem in elems:
+            # records are calculated one by one, unless there are batch functions
+            has_batch = any(self._computed_models[model][f]._computed['batch'] for f in mro)
+            for chunk in chunked(elems, q_size if has_batch else 1):
                 # note on the loop: while it is technically not needed to batch things here,
                 # we still prebatch to not cause memory issues for very big querysets
                 if visited is not None:
-                    visited.add(elem.pk)
-                has_changed = False
+                    visited.update(elem.pk for elem in chunk)
+                changed: Set[Any] = set()
                 for comp_field in mro:
-                    new_value = self._compute(elem, model, comp_field)
-                    if new_value != getattr(elem, comp_field):
-                        has_changed = True
-                        setattr(elem, comp_field, new_value)
-                if has_changed:
-                    change.append(elem)
-                    pks.append(elem.pk)
-                if len(change) >= self._batchsize:
-                    self._update(model._base_manager.all(), change, fields)
-                    change = []
+                    for elem, new_value in zip(chunk, self._compute_many(chunk, model, comp_field)):
+                        if new_value != getattr(elem, comp_field):
+                            changed.add(elem.pk)
+                            setattr(elem, comp_field, new_value)
+                for elem in chunk:
+                    if elem.pk in changed:
+                        change.append(elem)
+                        pks.append(elem.pk)
+                    if len(change) >= self._batchsize:
+                        self._update(model._base_manager.all(), change, fields)
+                        change = []
             if change:
                 self._update(model._base_manager.all(), change, fields)
 
@@ -722,11 +725,23 @@ class Resolver:
         For quick inspection of a single computed field value, that gonna be written
         to the database, always use ``compute(fieldname)`` instead.
         """
+        return self._compute_many([instance], model, fieldname)[0]
+
+    def _compute_many(self, instances: Sequence[Model], model: Type[Model], fieldname: str) -> List[Any]:
+        """
+        Same as ``_compute`` for several instances. Returns the values in the order of `instances`.
+        """
         field = self._computed_models[model][fieldname]
-        if instance._state.adding or not instance.pk:
-            if field._computed['default_on_create']:
-                return field.get_default()
-        return field._computed['func'](instance)
+        data = field._computed
+        if data['batch']:
+            saved = [i for i in instances if not i._state.adding and i.pk]
+            values = data['func'](saved) if saved else {}
+            return [values[i.pk] if i.pk in values else field.get_default() for i in instances]
+        return [
+            field.get_default() if data['default_on_create'] and (i._state.adding or not i.pk)
+            else data['func'](i)
+            for i in instances
+        ]
 
     def compute(self, instance: Model, fieldname: str) -> Any:
         """
@@ -859,7 +874,8 @@ class Resolver:
         select_related: Optional[Sequence[str]] = None,
         prefetch_related: Optional[Sequence[Any]] = None,
         querysize: Optional[int] = None,
-        default_on_create: Optional[bool] = False
+        default_on_create: Optional[bool] = False,
+        batch: bool = False
     ) -> 'Field[_ST, _GT]':
         """
         Factory for computed fields.
@@ -901,7 +917,8 @@ class Resolver:
             'select_related': select_related or [],
             'prefetch_related': prefetch_related or [],
             'querysize': querysize,
-            'default_on_create': default_on_create
+            'default_on_create': default_on_create,
+            'batch': batch
         }
         cf.editable = False
         self.add_field(cf)
@@ -914,7 +931,8 @@ class Resolver:
         select_related: Optional[Sequence[str]] = None,
         prefetch_related: Optional[Sequence[Any]] = None,
         querysize: Optional[int] = None,
-        default_on_create: Optional[bool] = False
+        default_on_create: Optional[bool] = False,
+        batch: bool = False
     ) -> Callable[[Callable[..., _ST]], 'Field[_ST, _GT]']:
         """
         Decorator to create computed fields.
@@ -971,6 +989,11 @@ class Resolver:
         for newly created or copy-cloned instances, instead the value will be set from the
         inner field's `default` argument.
 
+        With `batch` set to ``True`` the function gets a list of saved instances and returns a mapping
+        of pks to values, so all of them can be calculated with a single query. Instances missing in
+        the mapping get the inner field's `default`, as do newly created instances. Also see
+        :ref:`batch` in the examples.
+
         .. CAUTION::
 
             With the dependency resolver you can easily create recursive dependencies
@@ -1014,7 +1037,8 @@ class Resolver:
                 select_related=select_related,
                 prefetch_related=prefetch_related,
                 querysize=querysize,
-                default_on_create=default_on_create
+                default_on_create=default_on_create,
+                batch=batch
             )
         return wrap
 

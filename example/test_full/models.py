@@ -1458,3 +1458,22 @@ class SyncedChild(SyncedModel):
     @computed(models.CharField(max_length=32, default=''), depends=[('parent', ['name'])])
     def parent_name(self):
         return self.parent.name if self.parent else ''
+
+
+# batch functions (test_batch.py)
+class BatchParent(ComputedFieldsModel):
+    name = models.CharField(max_length=32, default='')
+
+    @computed(models.IntegerField(default=0), depends=[('children', ['value'])], batch=True)
+    def total(parents):
+        return dict(
+            BatchChild.objects.filter(parent__in=parents).values_list('parent').annotate(models.Sum('value')))
+
+    @computed(models.CharField(max_length=64, default=''), depends=[('self', ['name', 'total'])])
+    def label(self):
+        return f'{self.name}:{self.total}'
+
+
+class BatchChild(models.Model):
+    parent = models.ForeignKey(BatchParent, related_name='children', on_delete=models.CASCADE)
+    value = models.IntegerField(default=0)
